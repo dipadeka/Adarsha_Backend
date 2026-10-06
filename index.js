@@ -59,7 +59,7 @@ mongoose.connect(process.env.MONGO_URI)
       console.error('Attendance index synchronization failed; starting API anyway:', indexError.message);
     }
     console.log('MongoDB connected and attendance indexes synchronized');
-    app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+    app.listen(PORT, '0.0.0.0', () => console.log(`Server running on port ${PORT}`));
   })
   .catch(err => {
     console.error('MongoDB initialization failed:', err);
