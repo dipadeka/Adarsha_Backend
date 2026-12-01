@@ -36,7 +36,92 @@ router.post('/school/register', async (req, res) => {
     ]);
 
     if (existingSchool) {
-      return res.status(409).json({ error: 'A school with this UDISE code is already registered.' });
+      const linkedAdmin = (existingSchool.adminId
+        ? await User.findOne({ _id: existingSchool.adminId, role: 'admin' })
+        : null) || await User.findOne({ role: 'admin', schoolId: existingSchool._id });
+
+      if (linkedAdmin) {
+        return res.status(409).json({ error: 'A school with this UDISE code is already registered.' });
+      }
+
+      const submittedSchoolName = schoolName.toLowerCase();
+      const existingNames = [existingSchool.schoolName, existingSchool.name]
+        .map(normalizeText)
+        .filter(Boolean);
+      const schoolNameMatches = existingNames.some(
+        existingName => existingName.toLowerCase() === submittedSchoolName
+      );
+      const existingDetailsMatch = [
+        [existingSchool.cbseAffiliationNo, cbseAffiliationNo],
+        [existingSchool.district, district],
+        [existingSchool.address, address]
+      ].every(([existingValue, submittedValue]) => {
+        const existingText = normalizeText(existingValue);
+        return !existingText || existingText.toLowerCase() === submittedValue.toLowerCase();
+      });
+
+      if (!schoolNameMatches || !existingDetailsMatch) {
+        return res.status(409).json({
+          error: 'School details do not match the existing record. Verify the UDISE code and registered school details.'
+        });
+      }
+      if (existingUser) {
+        return res.status(409).json({ error: 'Administrator email is already registered.' });
+      }
+
+      const jwtSecret = getJwtSecret();
+      const hashedPassword = await bcrypt.hash(String(adminPassword), 10);
+      const admin = await User.create({
+        name: adminName,
+        email: adminEmail,
+        password: hashedPassword,
+        role: 'admin',
+        schoolId: existingSchool._id
+      });
+
+      let claimedSchool;
+      try {
+        claimedSchool = await School.findOneAndUpdate(
+          { _id: existingSchool._id, adminId: existingSchool.adminId || null },
+          {
+            $set: {
+              name: schoolName,
+              schoolName,
+              cbseAffiliationNo,
+              district,
+              address,
+              adminId: admin._id
+            }
+          },
+          { new: true }
+        );
+      } catch (claimError) {
+        await User.deleteOne({ _id: admin._id });
+        throw claimError;
+      }
+
+      if (!claimedSchool) {
+        await User.deleteOne({ _id: admin._id });
+        return res.status(409).json({
+          error: 'An administrator was registered for this school at the same time. Please try signing in.'
+        });
+      }
+
+      const token = jwt.sign(
+        { userId: admin._id, role: 'admin', schoolId: claimedSchool._id },
+        jwtSecret,
+        { expiresIn: '7d' }
+      );
+      return res.status(201).json({
+        message: 'School administrator registered successfully',
+        token,
+        school: {
+          id: claimedSchool._id,
+          schoolName: claimedSchool.schoolName,
+          udiseCode: claimedSchool.udiseCode,
+          district: claimedSchool.district
+        }
+      });
     }
     if (existingUser) {
       return res.status(409).json({ error: 'Administrator email is already registered.' });
@@ -116,7 +201,9 @@ router.post('/school/access', async (req, res) => {
       : await User.findOne({ role: 'admin', schoolId: school._id });
 
     if (!admin) {
-      return res.status(409).json({ error: 'This school has no administrator account yet.' });
+      return res.status(409).json({
+        error: 'This school has no administrator account yet. Complete its registration using the matching school details.'
+      });
     }
 
     // Repair links for schools/admins created before schoolId was introduced.

@@ -1,7 +1,18 @@
+require('dotenv').config();
+const dns = require('node:dns');
+
+const mongoDnsServers = (process.env.MONGO_DNS_SERVERS || '1.1.1.1,8.8.8.8')
+  .split(',')
+  .map(server => server.trim())
+  .filter(Boolean);
+
+if (mongoDnsServers.length > 0) {
+  dns.setServers(mongoDnsServers);
+}
+
 const express = require('express');
 const mongoose = require('mongoose');
 const path = require('path');
-require('dotenv').config();
 const cors = require('cors');
 const Attendance = require('./models/Attendance');
 
@@ -13,10 +24,26 @@ const teacherRoutes = require('./routes/teachers'); // <-- added
 const teacherProfileRoutes = require('./routes/teacherProfile'); // <-- NEW
 
 const app = express();
+let databaseReady = false;
+
 app.use(cors());
 app.use(express.json());
 
-app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
+app.get('/api/health', (req, res) => {
+  const databaseConnected = databaseReady && mongoose.connection.readyState === 1;
+  res.status(databaseConnected ? 200 : 503).json({
+    status: databaseConnected ? 'ok' : 'degraded',
+    database: databaseConnected ? 'connected' : 'disconnected'
+  });
+});
+
+app.use('/api', (req, res, next) => {
+  if (!databaseReady || mongoose.connection.readyState !== 1) {
+    res.set('Retry-After', '5');
+    return res.status(503).json({ error: 'Database is temporarily unavailable. Please try again shortly.' });
+  }
+  return next();
+});
 
 app.use('/api/auth', authRoutes);
 app.use('/api/leave', leaveRoutes);
@@ -49,19 +76,36 @@ app.use((err, req, res, next) => {
 
 const PORT = process.env.PORT || 5000;
 
-mongoose.connect(process.env.MONGO_URI)
-  .then(async () => {
-    // Reconcile indexes so databases created with the old date-only unique
-    // index allow every teacher and headmaster to check in on the same day.
+const INITIAL_RETRY_DELAY_MS = 5000;
+const MAX_RETRY_DELAY_MS = 30000;
+
+function wait(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function connectToMongo() {
+  let retryDelay = INITIAL_RETRY_DELAY_MS;
+
+  while (mongoose.connection.readyState !== 1) {
     try {
-      await Attendance.syncIndexes();
-    } catch (indexError) {
-      console.error('Attendance index synchronization failed; starting API anyway:', indexError.message);
+      await mongoose.connect(process.env.MONGO_URI, { serverSelectionTimeoutMS: 10000 });
+      try {
+        // Reconcile old attendance indexes so staff can share the same check-in date.
+        await Attendance.syncIndexes();
+      } catch (indexError) {
+        console.error('Attendance index synchronization failed:', indexError.message);
+      }
+      databaseReady = true;
+      console.log('MongoDB connected');
+      return;
+    } catch (error) {
+      console.error('MongoDB connection failed:', error.message);
+      console.error(`Retrying MongoDB connection in ${retryDelay / 1000} seconds`);
+      await wait(retryDelay);
+      retryDelay = Math.min(retryDelay * 2, MAX_RETRY_DELAY_MS);
     }
-    console.log('MongoDB connected and attendance indexes synchronized');
-    app.listen(PORT, '0.0.0.0', () => console.log(`Server running on port ${PORT}`));
-  })
-  .catch(err => {
-    console.error('MongoDB initialization failed:', err);
-    process.exitCode = 1;
-  });
+  }
+}
+
+app.listen(PORT, '0.0.0.0', () => console.log(`Server running on port ${PORT}`));
+connectToMongo();
