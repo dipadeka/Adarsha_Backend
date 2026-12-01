@@ -26,8 +26,16 @@ const teacherProfileRoutes = require('./routes/teacherProfile'); // <-- NEW
 const app = express();
 let databaseReady = false;
 
-app.use(cors());
+// Allow requests only from the deployed frontend and local development
+app.use(cors({
+  origin: [
+    'https://mega-blueviolet-aardvark-52.hostingersite.com',
+    'http://localhost:5173'
+  ]
+}));
 app.use(express.json());
+
+app.get('/', (req, res) => res.send('Adarsha Leave System API is running'));
 
 app.get('/api/health', (req, res) => {
   const databaseConnected = databaseReady && mongoose.connection.readyState === 1;
@@ -49,11 +57,10 @@ app.use('/api/auth', authRoutes);
 app.use('/api/leave', leaveRoutes);
 app.use('/api/leave-types', leaveTypesRoutes);
 app.use('/api/attendance', attendanceRoutes);
-app.use('/api/teachers', teacherRoutes); 
+app.use('/api/teachers', teacherRoutes);
 app.use('/api/teacher', teacherProfileRoutes);
-   
-app.use('/api/headmaster', require('./routes/headmasterProfile'));
 
+app.use('/api/headmaster', require('./routes/headmasterProfile'));
 
 // Serves uploaded selfie images so they're viewable at /uploads/selfies/<filename>
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
@@ -106,6 +113,6 @@ async function connectToMongo() {
     }
   }
 }
-app.get("/", (req, res) => res.send("Adarsha Leave System API is running"));
+
 app.listen(PORT, '0.0.0.0', () => console.log(`Server running on port ${PORT}`));
 connectToMongo();
